@@ -1,0 +1,15 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card" style="max-width:520px">
+  <h2 style="margin-top:0">Mudar Senha</h2>
+  {% if message %}<p style="color:#065f46">{{ message }}</p>{% endif %}
+  {% if error %}<p style="color:#b91c1c">{{ error }}</p>{% endif %}
+  <form method="post">
+    {% csrf_token %}
+    <input name="senhaAtual" type="password" placeholder="Senha atual" required style="width:100%;padding:10px;margin:6px 0;border:1px solid #cbd5e1;border-radius:8px;">
+    <input name="novaSenha" type="password" placeholder="Nova senha" required style="width:100%;padding:10px;margin:6px 0;border:1px solid #cbd5e1;border-radius:8px;">
+    <input name="confirmarSenha" type="password" placeholder="Confirmar senha" required style="width:100%;padding:10px;margin:6px 0;border:1px solid #cbd5e1;border-radius:8px;">
+    <button type="submit" style="padding:10px 14px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-weight:700">Salvar</button>
+  </form>
+</div>
+{% endblock %}

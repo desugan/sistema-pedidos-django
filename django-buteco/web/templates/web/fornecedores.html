@@ -1,0 +1,44 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="split-layout">
+  <section class="stack-col">
+    <div class="card">
+      <div class="toolbar-row">
+        <div>
+          <h2 style="margin:0">Fornecedores</h2>
+          <p class="muted-text" style="margin:6px 0 0">Cadastro comercial e base de abastecimento.</p>
+        </div>
+      </div>
+      <form id="fornecedor-form" class="grid-form compact-form"></form>
+      <div style="display:flex; gap:8px; margin-top:8px;"><button id="save-fornecedor" type="button" class="btn-primary">Salvar</button><button id="cancel-fornecedor" type="button" class="btn-secondary">Cancelar</button></div>
+    </div>
+    <div class="card">
+      <div id="fornecedor-kpis" class="kpi-grid"></div>
+      <div style="overflow:auto"><table id="fornecedores-table"><thead></thead><tbody></tbody></table></div>
+      <div class="pagination-row"><span id="fornecedores-page" class="page-indicator-card">Página 1 de 1</span><div style="display:flex; gap:8px;"><button id="fornecedores-prev" type="button" class="btn-secondary">Anterior</button><button id="fornecedores-next" type="button" class="btn-secondary">Próxima</button></div></div>
+    </div>
+  </section>
+  <aside class="stack-col sidebar-col">
+    <div class="card"><h3 style="margin-top:0">Ficha do fornecedor</h3><div id="fornecedor-side" class="empty-state">Selecione um fornecedor para ver detalhes.</div></div>
+  </aside>
+</div>
+<div id="toast" class="toast hidden"></div>
+{{ token|json_script:'jwt-token' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+let fornecedores=[]; let currentPage=1; let editId=null; let selectedId=null; const pageSize=10;
+function headers(){ const h={'Content-Type':'application/json'}; if(token) h.Authorization=`Bearer ${token}`; return h; }
+function toast(msg, kind='ok'){ const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast ${kind}`; setTimeout(()=>t.className='toast hidden',2200); }
+function querySearch(){ return new URL(window.location.href).searchParams.get('q') || ''; }
+function filteredFornecedores(){ const q=querySearch().trim().toLowerCase(); return fornecedores.filter(f=>!q||[String(f.id_fornecedor), f.razao, f.cnpj, f.status].some(v=>String(v).toLowerCase().includes(q))); }
+function renderForm(fornecedor=null){ editId=fornecedor?.id_fornecedor || null; document.getElementById('fornecedor-form').innerHTML=`<label><span>Razão social</span><input id="f-razao" value="${fornecedor?.razao || ''}" required></label><label><span>CNPJ</span><input id="f-cnpj" value="${fornecedor?.cnpj || ''}" required></label><label><span>Status</span><select id="f-status"><option value="ATIVO">ATIVO</option><option value="INATIVO">INATIVO</option></select></label>`; document.getElementById('f-status').value = fornecedor?.status || 'ATIVO'; }
+function clearForm(){ editId=null; renderForm(); }
+function renderKpis(){ const total=fornecedores.length; const ativos=fornecedores.filter(f=>String(f.status).toUpperCase()==='ATIVO').length; const inativos=fornecedores.filter(f=>String(f.status).toUpperCase()!=='ATIVO').length; const comCnpj=fornecedores.filter(f=>String(f.cnpj||'').replace(/\D/g,'').length===14).length; document.getElementById('fornecedor-kpis').innerHTML=`<div class="kpi-panel"><p class="kpi-value">${total}</p><p class="kpi-label">Fornecedores</p></div><div class="kpi-panel"><p class="kpi-value">${ativos}</p><p class="kpi-label">Ativos</p></div><div class="kpi-panel"><p class="kpi-value">${inativos}</p><p class="kpi-label">Inativos</p></div><div class="kpi-panel"><p class="kpi-value">${comCnpj}</p><p class="kpi-label">CNPJ válido</p></div>`; }
+function renderSide(fornecedor){ if(!fornecedor){ document.getElementById('fornecedor-side').outerHTML='<div id="fornecedor-side" class="empty-state">Selecione um fornecedor para ver detalhes.</div>'; return; } document.getElementById('fornecedor-side').outerHTML=`<div id="fornecedor-side" class="detail-stack"><div class="detail-row"><strong>${fornecedor.razao}</strong><span class="badge ${String(fornecedor.status).toUpperCase()==='ATIVO' ? 'badge-success' : 'badge-neutral'}">${String(fornecedor.status).toUpperCase()}</span></div><div class="detail-metric"><span>CNPJ</span><strong>${fornecedor.cnpj}</strong></div><div class="detail-metric"><span>Cadastro</span><strong>${fornecedor.data ? new Date(fornecedor.data).toLocaleDateString('pt-BR') : '—'}</strong></div><div class="detail-metric"><span>ID</span><strong>#${fornecedor.id_fornecedor}</strong></div></div>`; }
+function renderTable(){ const rows=filteredFornecedores(); const totalPages=Math.max(1,Math.ceil(rows.length/pageSize)); if(currentPage>totalPages) currentPage=totalPages; const pageRows=rows.slice((currentPage-1)*pageSize,currentPage*pageSize); document.getElementById('fornecedores-page').textContent=`Página ${currentPage} de ${totalPages}`; document.getElementById('fornecedores-prev').disabled=currentPage===1; document.getElementById('fornecedores-next').disabled=currentPage===totalPages; document.querySelector('#fornecedores-table thead').innerHTML='<tr><th>ID</th><th>Razão social</th><th>CNPJ</th><th>Status</th><th>Ações</th></tr>'; const tbody=document.querySelector('#fornecedores-table tbody'); if(!pageRows.length){ tbody.innerHTML='<tr><td colspan="5"><div class="empty-state">Nenhum fornecedor encontrado.</div></td></tr>'; return; } tbody.innerHTML=pageRows.map(f=>`<tr class="${selectedId===f.id_fornecedor ? 'row-selected' : ''}"><td>${f.id_fornecedor}</td><td>${f.razao}</td><td>${f.cnpj}</td><td><span class="badge ${String(f.status).toUpperCase()==='ATIVO' ? 'badge-success' : 'badge-neutral'}">${String(f.status).toUpperCase()}</span></td><td><button type="button" class="btn-secondary" data-view="${f.id_fornecedor}">Ver</button> <button type="button" class="btn-secondary" data-edit="${f.id_fornecedor}">Editar</button> <button type="button" class="btn-danger" data-delete="${f.id_fornecedor}">Excluir</button></td></tr>`).join(''); tbody.querySelectorAll('[data-view]').forEach(el=>el.addEventListener('click',()=>{ selectedId=Number(el.dataset.view); renderSide(fornecedores.find(f=>f.id_fornecedor===selectedId)); renderTable(); })); tbody.querySelectorAll('[data-edit]').forEach(el=>el.addEventListener('click',()=>renderForm(fornecedores.find(f=>f.id_fornecedor===Number(el.dataset.edit))))); tbody.querySelectorAll('[data-delete]').forEach(el=>el.addEventListener('click',()=>removeFornecedor(Number(el.dataset.delete)))); }
+async function loadFornecedores(){ const res=await fetch('/api/fornecedores',{headers:headers()}); fornecedores=await res.json(); renderKpis(); renderTable(); if(selectedId) renderSide(fornecedores.find(f=>f.id_fornecedor===selectedId)); }
+async function saveFornecedor(){ const razao=document.getElementById('f-razao').value.trim(); const cnpj=document.getElementById('f-cnpj').value.trim(); if(cnpj.replace(/\D/g,'').length!==14) return toast('CNPJ deve conter 14 números','error'); const payload={ razao, cnpj, status:document.getElementById('f-status').value }; const endpoint=editId?`/api/fornecedores/${editId}`:'/api/fornecedores'; const method=editId?'PUT':'POST'; const res=await fetch(endpoint,{method,headers:headers(),body:JSON.stringify(payload)}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error||'Erro ao salvar fornecedor','error'); toast(editId?'Fornecedor atualizado':'Fornecedor criado'); clearForm(); await loadFornecedores(); }
+async function removeFornecedor(id){ if(!window.confirm('Excluir fornecedor?')) return; const res=await fetch(`/api/fornecedores/${id}`,{method:'DELETE',headers:headers()}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error||'Erro ao excluir fornecedor','error'); toast('Fornecedor excluído'); if(selectedId===id){ selectedId=null; renderSide(null); } await loadFornecedores(); }
+document.getElementById('save-fornecedor').addEventListener('click',saveFornecedor); document.getElementById('cancel-fornecedor').addEventListener('click',clearForm); document.getElementById('fornecedores-prev').addEventListener('click',()=>{ currentPage=Math.max(1,currentPage-1); renderTable(); }); document.getElementById('fornecedores-next').addEventListener('click',()=>{ currentPage+=1; renderTable(); }); window.addEventListener('global-search-changed',()=>{ currentPage=1; renderTable(); }); renderForm(); loadFornecedores();
+</script>
+{% endblock %}

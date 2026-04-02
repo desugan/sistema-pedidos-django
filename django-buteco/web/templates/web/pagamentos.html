@@ -1,0 +1,223 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card">
+  <div class="toolbar-row">
+    <div>
+      <h2 style="margin:0">Pagamentos</h2>
+      <p class="muted-text" style="margin:6px 0 0">PIX, confirmações e histórico de pagamentos.</p>
+    </div>
+    <div class="filter-bar">
+      <select id="month-filter" class="search-input" style="width:180px">
+        <option value="">Todos os meses</option>
+      </select>
+      <select id="status-filter" class="search-input" style="width:220px">
+        <option value="">Todos</option>
+        <option value="pendente">Abertos</option>
+        <option value="aprovado">Confirmados</option>
+        <option value="excluido">Excluídos</option>
+      </select>
+    </div>
+  </div>
+
+  {% if is_admin %}
+  <div class="card" style="margin-bottom:16px;">
+    <h3 style="margin-top:0">Configuração PIX</h3>
+    <form class="grid-form">
+      <label><span>Nome do recebedor</span><input id="pix-nome"></label>
+      <label style="align-self:end"><button type="button" id="save-pix-nome" class="btn-secondary form-action-button">Salvar nome</button></label>
+      <label><span>Chave PIX</span><input id="pix-key"></label>
+      <label style="align-self:end"><button type="button" id="save-pix-key" class="btn-secondary form-action-button">Salvar chave</button></label>
+    </form>
+  </div>
+  {% endif %}
+
+  <div class="card" style="margin-bottom:16px;">
+    <h3 style="margin-top:0">Criar novo pagamento</h3>
+    <div id="pedidos-confirmados" class="card" style="padding:12px; margin-bottom:12px;"></div>
+    <form class="grid-form">
+      <label><span>Cliente ID</span><input id="pag-cliente-id" type="number" value="{{ user.id_cliente }}" {% if not is_admin %}readonly{% endif %}></label>
+      <label><span>Valor total</span><input id="pag-valor" readonly></label>
+      <label><span>QR Code / PIX copia e cola</span><input id="pag-qrcode"></label>
+      <label><span>Chave PIX</span><input id="pag-chavepix"></label>
+      <label style="align-self:end"><button type="button" id="create-pagamento" class="btn-primary">Criar pagamento</button></label>
+    </form>
+  </div>
+
+  <div style="overflow:auto">
+    <table id="pag-table"><thead></thead><tbody></tbody></table>
+  </div>
+  <div class="pagination-row">
+    <span id="pag-page" class="page-indicator-card">Página 1 de 1</span>
+    <div style="display:flex; gap:8px;"><button id="pag-prev" class="btn-secondary" type="button">Anterior</button><button id="pag-next" class="btn-secondary" type="button">Próxima</button></div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+{{ token|json_script:'jwt-token' }}
+{{ user|json_script:'current-user' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+const user = JSON.parse(document.getElementById('current-user').textContent || '{}');
+const isAdmin = Number(user.id_perfil) === 1;
+let pagamentos = [];
+let pedidosConfirmados = [];
+let selectedIds = [];
+let currentPage = 1;
+const pageSize = 10;
+
+function getMonthOptions() {
+  const now = new Date();
+  const months = [];
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const val = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    const label = d.toLocaleString('pt-BR', { month: 'long', year: 'numeric' });
+    months.push({ val, label: label.charAt(0).toUpperCase() + label.slice(1) });
+  }
+  return months;
+}
+
+function setupMonthFilter() {
+  const sel = document.getElementById('month-filter');
+  const months = getMonthOptions();
+  sel.innerHTML = '<option value="">Todos os meses</option>' + months.map(m => `<option value="${m.val}">${m.label}</option>`).join('');
+  if (months.length > 0) {
+    sel.value = months[0].val;
+  }
+}
+function headers() { const h = {'Content-Type':'application/json'}; if (token) h.Authorization = `Bearer ${token}`; return h; }
+function toast(msg, kind='ok') { const t = document.getElementById('toast'); t.textContent = msg; t.className = `toast ${kind}`; setTimeout(() => t.className = 'toast hidden', 2200); }
+function brl(v) { return Number(v || 0).toLocaleString('pt-BR', { style:'currency', currency:'BRL' }); }
+function querySearch() { return new URL(window.location.href).searchParams.get('q') || ''; }
+function filteredPagamentos() {
+  const q = querySearch().trim().toLowerCase();
+  const status = document.getElementById('status-filter').value;
+  const month = document.getElementById('month-filter').value;
+  return pagamentos.filter(p => {
+    if (status && p.status !== status) return false;
+    if (month && p.data_criacao) {
+      const pDate = new Date(p.data_criacao);
+      const pMonth = pDate.getFullYear() + '-' + String(pDate.getMonth() + 1).padStart(2, '0');
+      if (pMonth !== month) return false;
+    }
+    if (!q) return true;
+    return [String(p.id_pagamento), String(p.id_cliente), p.cliente?.nome || '', p.status, String(p.valor)].some(v => String(v).toLowerCase().includes(q));
+  });
+}
+function renderPedidosConfirmados() {
+  const wrap = document.getElementById('pedidos-confirmados');
+  if (!pedidosConfirmados.length) { wrap.innerHTML = '<div class="empty-state">Nenhum pedido confirmado disponível.</div>'; updateTotal(); return; }
+  wrap.innerHTML = '<p style="margin-top:0; font-weight:700">Selecione um ou mais pedidos confirmados</p>' + pedidosConfirmados.map(p => `
+    <label style="display:flex; gap:8px; align-items:center; margin:6px 0; padding:8px; border-radius:12px; background:${selectedIds.includes(p.id) ? '#ecfdf5' : 'transparent'}; border:1px solid ${selectedIds.includes(p.id) ? '#86efac' : 'transparent'}">
+      <input type="checkbox" data-pedido="${p.id}" ${selectedIds.includes(p.id) ? 'checked' : ''}>
+      Pedido #${p.id} - ${brl(p.total)} - ${p.createdAt ? new Date(p.createdAt).toLocaleDateString('pt-BR') : '—'}
+    </label>`).join('');
+  wrap.querySelectorAll('[data-pedido]').forEach(el => el.addEventListener('change', () => {
+    const id = Number(el.dataset.pedido);
+    selectedIds = el.checked ? [...selectedIds, id] : selectedIds.filter(v => v !== id);
+    renderPedidosConfirmados();
+  }));
+  updateTotal();
+}
+function updateTotal() {
+  const total = pedidosConfirmados.filter(p => selectedIds.includes(p.id)).reduce((acc, p) => acc + Number(p.total || 0), 0);
+  document.getElementById('pag-valor').value = brl(total);
+}
+async function loadPixConfig() {
+  if (!isAdmin) return;
+  const [keyRes, nomeRes] = await Promise.all([fetch('/api/config/pix-key', { headers: headers() }), fetch('/api/config/pix-nome', { headers: headers() })]);
+  const key = await keyRes.json();
+  const nome = await nomeRes.json();
+  document.getElementById('pix-key').value = key.pixKey || '';
+  document.getElementById('pix-nome').value = nome.pixNome || '';
+  document.getElementById('pag-chavepix').value = key.pixKey || '';
+}
+async function loadPedidosConfirmados() {
+  const clienteId = Number(document.getElementById('pag-cliente-id').value || 0);
+  const res = await fetch(`/api/pedidos/cliente/${clienteId}`, { headers: headers() });
+  const data = await res.json();
+  pedidosConfirmados = data.filter(p => p.status === 'confirmado');
+  renderPedidosConfirmados();
+}
+async function createPagamento() {
+  const payload = {
+    id_cliente: Number(document.getElementById('pag-cliente-id').value || 0),
+    valor: pedidosConfirmados.filter(p => selectedIds.includes(p.id)).reduce((acc, p) => acc + Number(p.total || 0), 0),
+    qrcode: document.getElementById('pag-qrcode').value || 'pix',
+    chavepix: document.getElementById('pag-chavepix').value || '',
+    pedidoIds: selectedIds,
+  };
+  const res = await fetch('/api/pagamentos', { method:'POST', headers: headers(), body: JSON.stringify(payload) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(data.error || 'Erro ao criar pagamento', 'error');
+  selectedIds = [];
+  document.getElementById('pag-qrcode').value = '';
+  toast('Pagamento criado com sucesso');
+  await loadPedidosConfirmados();
+  await loadPagamentos();
+}
+async function updateStatus(id, status) {
+  const res = await fetch(`/api/pagamentos/${id}/status`, { method:'PATCH', headers: headers(), body: JSON.stringify({ status }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(data.error || 'Erro ao atualizar pagamento', 'error');
+  toast('Pagamento atualizado com sucesso');
+  await loadPagamentos();
+}
+async function deletePagamento(id) {
+  if (!window.confirm('Excluir pagamento?')) return;
+  const res = await fetch(`/api/pagamentos/${id}`, { method:'DELETE', headers: headers() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(data.error || 'Erro ao excluir pagamento', 'error');
+  toast('Pagamento excluído com sucesso');
+  await loadPagamentos();
+}
+async function loadPagamentos() {
+  const month = document.getElementById('month-filter').value;
+  let endpoint = isAdmin ? '/api/pagamentos' : `/api/pagamentos/cliente/${user.id_cliente}`;
+  if (month) endpoint += `?month=${month}`;
+  const res = await fetch(endpoint, { headers: headers() });
+  pagamentos = await res.json();
+  renderPagamentosTable();
+}
+function renderPagamentosTable() {
+  const rows = filteredPagamentos();
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  if (currentPage > totalPages) currentPage = totalPages;
+  const pageRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  document.getElementById('pag-page').textContent = `Página ${currentPage} de ${totalPages}`;
+  document.getElementById('pag-prev').disabled = currentPage === 1;
+  document.getElementById('pag-next').disabled = currentPage === totalPages;
+  document.querySelector('#pag-table thead').innerHTML = `<tr><th>ID</th><th>Cliente</th><th>Valor</th><th>Status</th><th>Data criação</th>${isAdmin ? '<th>Ações</th>' : ''}</tr>`;
+  const tbody = document.querySelector('#pag-table tbody');
+  if (!pageRows.length) { tbody.innerHTML = `<tr><td colspan="${isAdmin ? 6 : 5}"><div class="empty-state">Nenhum pagamento encontrado.</div></td></tr>`; return; }
+  tbody.innerHTML = pageRows.map(p => `<tr><td>${p.id_pagamento}</td><td>${p.cliente?.nome || p.id_cliente}</td><td>${brl(p.valor)}</td><td><span class="badge ${p.status === 'aprovado' ? 'badge-success' : p.status === 'excluido' ? 'badge-danger' : 'badge-warning'}">${String(p.status).toUpperCase()}</span></td><td>${p.data_criacao ? new Date(p.data_criacao).toLocaleDateString('pt-BR') : '—'}</td>${isAdmin ? `<td><button type="button" class="btn-secondary" data-confirm="${p.id_pagamento}">Confirmar</button> <button type="button" class="btn-danger" data-delete="${p.id_pagamento}">Excluir</button></td>` : ''}</tr>`).join('');
+  tbody.querySelectorAll('[data-confirm]').forEach(el => el.addEventListener('click', () => updateStatus(Number(el.dataset.confirm), 'aprovado')));
+  tbody.querySelectorAll('[data-delete]').forEach(el => el.addEventListener('click', () => deletePagamento(Number(el.dataset.delete))));
+}
+if (isAdmin) {
+  document.getElementById('save-pix-key').addEventListener('click', async () => {
+    const pixKey = document.getElementById('pix-key').value;
+    const res = await fetch('/api/config/pix-key', { method:'PUT', headers: headers(), body: JSON.stringify({ pixKey }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return toast(data.error || 'Erro ao salvar chave PIX', 'error');
+    document.getElementById('pag-chavepix').value = pixKey;
+    toast('Chave PIX salva');
+  });
+  document.getElementById('save-pix-nome').addEventListener('click', async () => {
+    const pixNome = document.getElementById('pix-nome').value;
+    const res = await fetch('/api/config/pix-nome', { method:'PUT', headers: headers(), body: JSON.stringify({ pixNome }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return toast(data.error || 'Erro ao salvar nome PIX', 'error');
+    toast('Nome PIX salvo');
+  });
+}
+document.getElementById('create-pagamento').addEventListener('click', createPagamento);
+document.getElementById('status-filter').addEventListener('change', () => { currentPage = 1; renderPagamentosTable(); });
+document.getElementById('month-filter').addEventListener('change', () => { currentPage = 1; loadPagamentos(); });
+document.getElementById('pag-prev').addEventListener('click', () => { currentPage = Math.max(1, currentPage - 1); renderPagamentosTable(); });
+document.getElementById('pag-next').addEventListener('click', () => { currentPage += 1; renderPagamentosTable(); });
+window.addEventListener('global-search-changed', () => { currentPage = 1; renderPagamentosTable(); });
+document.getElementById('pag-cliente-id').addEventListener('change', loadPedidosConfirmados);
+setupMonthFilter();
+Promise.resolve().then(loadPixConfig).then(loadPedidosConfirmados).then(loadPagamentos);
+</script>
+{% endblock %}

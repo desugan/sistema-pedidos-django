@@ -1,0 +1,23 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card">
+  <h2 style="margin-top:0">{{ title }}</h2>
+  <p style="color:#475569">{{ subtitle }}</p>
+  <table>
+    <thead>
+      <tr>
+        {% for h in headers %}<th>{{ h }}</th>{% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        {% for c in row %}<td>{{ c }}</td>{% endfor %}
+      </tr>
+      {% empty %}
+      <tr><td colspan="{{ headers|length }}">Nenhum registro encontrado.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

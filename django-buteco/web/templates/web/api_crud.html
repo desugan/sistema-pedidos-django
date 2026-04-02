@@ -1,0 +1,467 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card">
+  <h2 style="margin-top:0">{{ title }}</h2>
+  <p style="color:#475569">{{ subtitle }}</p>
+
+  <form id="create-form" class="grid-form"></form>
+
+  <div class="toolbar-row">
+    <input id="table-search" class="search-input" placeholder="Buscar na tabela...">
+    <span id="table-count" class="muted-text"></span>
+  </div>
+
+  <div style="overflow:auto; margin-top:14px;">
+    <table id="data-table">
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="pagination-row">
+    <span id="page-indicator" class="page-indicator-card">Página 1 de 1</span>
+    <div style="display:flex; gap:8px;">
+      <button id="page-prev" type="button" class="btn-secondary">Anterior</button>
+      <button id="page-next" type="button" class="btn-secondary">Próxima</button>
+    </div>
+  </div>
+</div>
+
+<div id="edit-modal" class="modal hidden">
+  <div class="modal-card">
+    <h3 id="edit-title" style="margin-top:0">Editar registro</h3>
+    <form id="edit-form" class="grid-form"></form>
+    <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:10px;">
+      <button type="button" id="edit-cancel" class="btn-secondary">Cancelar</button>
+      <button type="button" id="edit-save" class="btn-primary">Salvar alterações</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+{{ page_config|json_script:'page-config' }}
+<script>
+const cfg = JSON.parse(document.getElementById('page-config').textContent);
+const token = cfg.token;
+let currentRows = [];
+let editingRow = null;
+let currentSort = { key: null, direction: 'asc' };
+let currentPage = 1;
+const PAGE_SIZE = 10;
+
+function toast(message, kind = 'ok') {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.classList.remove('hidden', 'ok', 'error');
+  el.classList.add(kind === 'error' ? 'error' : 'ok');
+  window.setTimeout(() => el.classList.add('hidden'), 2200);
+}
+
+function toNumberSafe(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function authHeaders() {
+  const headers = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function getByPath(obj, path) {
+  return String(path.split('.').reduce((acc, key) => (acc == null ? '' : acc[key]), obj) ?? '');
+}
+
+function getQuerySearch() {
+  return new URL(window.location.href).searchParams.get('q') || '';
+}
+
+function asComparable(value) {
+  const n = Number(value);
+  if (!Number.isNaN(n) && value !== '') return n;
+  return String(value).toLowerCase();
+}
+
+function statusBadgeClass(value) {
+  const v = String(value || '').toLowerCase();
+  if (['ativo', 'confirmado', 'aprovado', 'pago'].includes(v)) return 'badge badge-success';
+  if (['inadimplente', 'cancelado', 'rejeitado', 'excluido'].includes(v)) return 'badge badge-danger';
+  if (['pendente', 'em_pagamento', 'inativo'].includes(v)) return 'badge badge-warning';
+  return 'badge badge-neutral';
+}
+
+function buildCreateForm() {
+  const form = document.getElementById('create-form');
+  const title = document.createElement('h3');
+  title.textContent = 'Novo registro';
+  title.style.margin = '4px 0';
+  form.appendChild(title);
+
+  cfg.fields.forEach(f => {
+    const wrap = document.createElement('label');
+    wrap.style.display = 'flex';
+    wrap.style.flexDirection = 'column';
+    wrap.style.gap = '4px';
+
+    const txt = document.createElement('span');
+    txt.textContent = f.label;
+    txt.style.fontSize = '13px';
+
+    const input = document.createElement('input');
+    input.name = f.name;
+    input.type = f.type || 'text';
+    input.required = !!f.required;
+    input.placeholder = f.placeholder || '';
+
+    wrap.appendChild(txt);
+    wrap.appendChild(input);
+    form.appendChild(wrap);
+  });
+
+  const btn = document.createElement('button');
+  btn.type = 'submit';
+  btn.textContent = 'Salvar';
+  btn.className = 'btn-primary';
+  btn.style.width = 'fit-content';
+  form.appendChild(btn);
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    let payload = {};
+    cfg.fields.forEach(f => {
+      const raw = String(fd.get(f.name) || '');
+      payload[f.name] = f.type === 'number' ? toNumberSafe(raw) : raw;
+    });
+
+    if (cfg.pageType === 'pedidos') {
+      payload = {
+        clienteId: toNumberSafe(payload.clienteId || 0),
+        itens: [{
+          produtoNome: String(payload.produtoNome || ''),
+          quantidade: toNumberSafe(payload.quantidade || 0),
+          precoUnitario: toNumberSafe(payload.precoUnitario || 0),
+        }],
+      };
+    }
+
+    if (cfg.pageType === 'pagamentos') {
+      const ids = String(fd.get('pedidoIds') || '').split(',').map(v => toNumberSafe(v.trim())).filter(v => v > 0);
+      payload = {
+        valor: toNumberSafe(fd.get('valor') || 0),
+        qrcode: String(fd.get('qrcode') || ''),
+        chavepix: String(fd.get('chavepix') || ''),
+        id_cliente: toNumberSafe(fd.get('id_cliente') || 0),
+        pedidoIds: ids,
+      };
+    }
+
+    if (cfg.pageType === 'lancamentos') {
+      payload = {
+        id_fornecedor: toNumberSafe(fd.get('id_fornecedor') || 0),
+        status: String(fd.get('status') || 'PENDENTE'),
+        itens: [{
+          id_produto: toNumberSafe(fd.get('id_produto') || 0),
+          qtd: toNumberSafe(fd.get('qtd') || 0),
+          vlr_item: toNumberSafe(fd.get('vlr_item') || 0),
+        }],
+      };
+    }
+
+    const res = await fetch(cfg.createEndpoint, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'Falha ao salvar' }));
+      toast(err.error || 'Falha ao salvar', 'error');
+      return;
+    }
+
+    form.reset();
+    toast('Registro criado com sucesso');
+    await loadRows();
+  });
+}
+
+function openEditModal(row) {
+  editingRow = row;
+  const modal = document.getElementById('edit-modal');
+  const form = document.getElementById('edit-form');
+  const title = document.getElementById('edit-title');
+
+  title.textContent = `Editar ${cfg.title || 'registro'} #${row[cfg.idField]}`;
+  form.innerHTML = '';
+
+  cfg.editableFields.forEach(f => {
+    const wrap = document.createElement('label');
+    wrap.style.display = 'flex';
+    wrap.style.flexDirection = 'column';
+    wrap.style.gap = '4px';
+
+    const txt = document.createElement('span');
+    txt.textContent = f.label;
+    txt.style.fontSize = '13px';
+
+    const input = document.createElement('input');
+    input.name = f.name;
+    input.type = f.type || 'text';
+    input.value = getByPath(row, f.name);
+
+    wrap.appendChild(txt);
+    wrap.appendChild(input);
+    form.appendChild(wrap);
+  });
+
+  modal.classList.remove('hidden');
+}
+
+function closeEditModal() {
+  editingRow = null;
+  document.getElementById('edit-modal').classList.add('hidden');
+}
+
+async function saveEditModal() {
+  if (!editingRow) return;
+
+  const payload = {};
+  const form = document.getElementById('edit-form');
+  const fd = new FormData(form);
+  for (const f of cfg.editableFields) {
+    const raw = String(fd.get(f.name) || '');
+    payload[f.name] = f.type === 'number' ? toNumberSafe(raw) : raw;
+  }
+
+  const id = editingRow[cfg.idField];
+  const endpoint = cfg.updateEndpoint.replace('{id}', String(id));
+  const rs = await fetch(endpoint, {
+    method: 'PUT',
+    headers: authHeaders(),
+    body: JSON.stringify(payload),
+  });
+
+  if (!rs.ok) {
+    const err = await rs.json().catch(() => ({ error: 'Falha ao editar' }));
+    toast(err.error || 'Falha ao editar', 'error');
+    return;
+  }
+
+  closeEditModal();
+  toast('Registro atualizado com sucesso');
+  await loadRows();
+}
+
+function renderRows(rows) {
+  const tbody = document.querySelector('#data-table tbody');
+  const count = document.getElementById('table-count');
+  tbody.innerHTML = '';
+  const start = (currentPage - 1) * PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  if (currentPage > totalPages) currentPage = totalPages;
+  const paged = rows.slice(start, start + PAGE_SIZE);
+  count.textContent = `${rows.length} registro(s)`;
+  document.getElementById('page-indicator').textContent = `Página ${currentPage} de ${totalPages}`;
+  document.getElementById('page-prev').disabled = currentPage === 1;
+  document.getElementById('page-next').disabled = currentPage === totalPages;
+
+  if (!paged.length) {
+    tbody.innerHTML = `<tr><td colspan="${cfg.columns.length + 1}"><div class="empty-state">Nenhum registro encontrado.</div></td></tr>`;
+    return;
+  }
+
+  paged.forEach(r => {
+    const tr = document.createElement('tr');
+    cfg.columns.forEach(c => {
+      const td = document.createElement('td');
+      const value = getByPath(r, c.key);
+      if (c.key === 'status') {
+        td.innerHTML = `<span class="${statusBadgeClass(value)}">${value}</span>`;
+      } else {
+        td.textContent = value;
+      }
+      tr.appendChild(td);
+    });
+
+    const tdAction = document.createElement('td');
+    tdAction.style.display = 'flex';
+    tdAction.style.gap = '8px';
+
+    if (cfg.statusEndpoint && cfg.statusField && cfg.statusOptions) {
+      const select = document.createElement('select');
+      cfg.statusOptions.forEach(s => {
+        const o = document.createElement('option');
+        o.value = s;
+        o.textContent = s;
+        if (String(r[cfg.statusField]) === s) o.selected = true;
+        select.appendChild(o);
+      });
+      select.addEventListener('change', async () => {
+        const id = r[cfg.idField];
+        const endpoint = cfg.statusEndpoint.replace('{id}', String(id));
+        const rs = await fetch(endpoint, {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify({ status: select.value }),
+        });
+        if (!rs.ok) {
+          const err = await rs.json().catch(() => ({ error: 'Falha ao atualizar status' }));
+          toast(err.error || 'Falha ao atualizar status', 'error');
+        } else {
+          toast('Status atualizado com sucesso');
+        }
+        await loadRows();
+      });
+      tdAction.appendChild(select);
+    }
+
+    if (cfg.updateEndpoint && Array.isArray(cfg.editableFields) && cfg.editableFields.length) {
+      const editBtn = document.createElement('button');
+      editBtn.textContent = 'Editar';
+      editBtn.className = 'btn-secondary';
+      editBtn.addEventListener('click', () => openEditModal(r));
+      tdAction.appendChild(editBtn);
+    }
+
+    if (Array.isArray(cfg.rowActions)) {
+      cfg.rowActions.forEach(action => {
+        const btn = document.createElement('button');
+        btn.textContent = action.label;
+        btn.className = 'btn-secondary';
+        btn.addEventListener('click', async () => {
+          const id = r[cfg.idField];
+          const endpoint = action.endpoint.replace('{id}', String(id));
+          const rs = await fetch(endpoint, {
+            method: action.method || 'POST',
+            headers: authHeaders(),
+          });
+          if (!rs.ok) {
+            const err = await rs.json().catch(() => ({ error: 'Falha na ação' }));
+            toast(err.error || 'Falha na ação', 'error');
+          } else {
+            toast('Ação executada com sucesso');
+          }
+          await loadRows();
+        });
+        tdAction.appendChild(btn);
+      });
+    }
+
+    if (cfg.deleteEndpoint) {
+      const btn = document.createElement('button');
+      btn.textContent = 'Excluir';
+      btn.className = 'btn-danger';
+      btn.addEventListener('click', async () => {
+        const ok = window.confirm('Confirma exclusão deste registro?');
+        if (!ok) return;
+        const id = r[cfg.idField];
+        const endpoint = cfg.deleteEndpoint.replace('{id}', String(id));
+        const rs = await fetch(endpoint, { method: 'DELETE', headers: authHeaders() });
+        if (!rs.ok) {
+          const err = await rs.json().catch(() => ({ error: 'Falha ao excluir' }));
+          toast(err.error || 'Falha ao excluir', 'error');
+        } else {
+          toast('Registro excluído com sucesso');
+        }
+        await loadRows();
+      });
+      tdAction.appendChild(btn);
+    }
+
+    tr.appendChild(tdAction);
+    tbody.appendChild(tr);
+  });
+}
+
+function bindSearch() {
+  const input = document.getElementById('table-search');
+  input.value = getQuerySearch();
+  input.addEventListener('input', () => {
+    currentPage = 1;
+    applyTableState();
+  });
+
+  window.addEventListener('global-search-changed', () => {
+    input.value = getQuerySearch();
+    currentPage = 1;
+    applyTableState();
+  });
+}
+
+function applyTableState() {
+  const term = document.getElementById('table-search').value.trim().toLowerCase();
+  let rows = [...currentRows];
+
+  if (term) {
+    rows = rows.filter(row => cfg.columns.some(c => getByPath(row, c.key).toLowerCase().includes(term)));
+  }
+
+  if (currentSort.key) {
+    rows.sort((a, b) => {
+      const av = asComparable(getByPath(a, currentSort.key));
+      const bv = asComparable(getByPath(b, currentSort.key));
+      if (av < bv) return currentSort.direction === 'asc' ? -1 : 1;
+      if (av > bv) return currentSort.direction === 'asc' ? 1 : -1;
+      return 0;
+    });
+  }
+
+  renderRows(rows);
+}
+
+async function loadRows() {
+  const res = await fetch(cfg.listEndpoint, { headers: authHeaders() });
+  const raw = await res.json();
+  const rows = Array.isArray(raw) ? raw : (Array.isArray(raw.dados) ? raw.dados : []);
+
+  const thead = document.querySelector('#data-table thead');
+  const tbody = document.querySelector('#data-table tbody');
+  thead.innerHTML = '';
+  tbody.innerHTML = '';
+
+  const trh = document.createElement('tr');
+  cfg.columns.forEach(c => {
+    const th = document.createElement('th');
+    th.className = 'sortable';
+    th.innerHTML = `${c.label}<span class="sort-indicator">${currentSort.key === c.key ? (currentSort.direction === 'asc' ? '▲' : '▼') : ''}</span>`;
+    th.addEventListener('click', () => {
+      if (currentSort.key === c.key) {
+        currentSort.direction = currentSort.direction === 'asc' ? 'desc' : 'asc';
+      } else {
+        currentSort = { key: c.key, direction: 'asc' };
+      }
+      currentPage = 1;
+      loadRows();
+    });
+    trh.appendChild(th);
+  });
+  const tha = document.createElement('th');
+  tha.textContent = 'Ações';
+  trh.appendChild(tha);
+  thead.appendChild(trh);
+
+  currentRows = rows;
+  applyTableState();
+}
+
+document.getElementById('edit-cancel').addEventListener('click', closeEditModal);
+document.getElementById('edit-save').addEventListener('click', saveEditModal);
+document.getElementById('page-prev').addEventListener('click', () => {
+  currentPage = Math.max(1, currentPage - 1);
+  applyTableState();
+});
+document.getElementById('page-next').addEventListener('click', () => {
+  currentPage += 1;
+  applyTableState();
+});
+bindSearch();
+buildCreateForm();
+loadRows();
+</script>
+{% endblock %}

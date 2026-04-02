@@ -1,0 +1,378 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card">
+  <h2 style="margin-top:0">Relatorios</h2>
+  <p style="color:#475569">Painel de consultas de pedidos, pagamentos, clientes, vendas e usuario.</p>
+
+  <div class="grid-form report-filter-grid">
+    <label>
+      <span>Tipo</span>
+      <select id="tipo">
+        <option value="clientes">Clientes</option>
+        <option value="pedidos">Pedidos</option>
+        <option value="pagamentos">Pagamentos</option>
+        <option value="vendas">Vendas</option>
+        <option value="usuario">Usuario</option>
+      </select>
+    </label>
+    <label id="data-inicio-wrap"><span>Data inicio</span><input id="dataInicio" type="date"></label>
+    <label id="data-fim-wrap"><span>Data fim</span><input id="dataFim" type="date"></label>
+    <label id="status-wrap"><span>Status</span><input id="status" placeholder="opcional"></label>
+    <label id="id-cliente-wrap"><span>ID Cliente</span><input id="idCliente" type="number" placeholder="somente usuario"></label>
+    <label id="cliente-relatorio-wrap" class="hidden"><span>Cliente</span><select id="clienteRelatorio"></select></label>
+  </div>
+  <button id="buscar" class="btn-primary">Buscar</button>
+
+  <div id="generic-report">
+    <div id="kpis" class="kpi-grid"></div>
+    <div class="table-shell" style="margin-top:12px;">
+      <table id="tbl"><thead></thead><tbody></tbody></table>
+    </div>
+  </div>
+
+  <div id="user-report" class="hidden report-user-layout">
+    <div id="user-summary" class="card report-user-summary hidden"></div>
+    <div id="user-kpis" class="report-kpi-grid"></div>
+    <div class="report-dual-grid">
+      <section class="card report-table-card">
+        <div class="report-table-header">
+          <h3 id="pedidos-title" style="margin:0">Pedidos</h3>
+        </div>
+        <div class="table-shell">
+          <table id="user-pedidos-table"><thead></thead><tbody></tbody></table>
+        </div>
+        <div class="pagination-row">
+          <span id="pedidos-page" class="page-indicator-card">Página 1 de 1</span>
+          <div style="display:flex; gap:8px;">
+            <button id="pedidos-prev" type="button" class="btn-secondary">Anterior</button>
+            <button id="pedidos-next" type="button" class="btn-secondary">Próxima</button>
+          </div>
+        </div>
+      </section>
+      <section class="card report-table-card">
+        <div class="report-table-header">
+          <h3 id="pagamentos-title" style="margin:0">Pagamentos</h3>
+        </div>
+        <div class="table-shell">
+          <table id="user-pagamentos-table"><thead></thead><tbody></tbody></table>
+        </div>
+        <div class="pagination-row">
+          <span id="pagamentos-page" class="page-indicator-card">Página 1 de 1</span>
+          <div style="display:flex; gap:8px;">
+            <button id="pagamentos-prev" type="button" class="btn-secondary">Anterior</button>
+            <button id="pagamentos-next" type="button" class="btn-secondary">Próxima</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+{{ token|json_script:'jwt-token' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+const pageSize = 10;
+let clientes = [];
+let userPedidos = [];
+let userPagamentos = [];
+let userPedidosPage = 1;
+let userPagamentosPage = 1;
+
+function headers() {
+  const h = { 'Content-Type': 'application/json' };
+  if (token) h['Authorization'] = `Bearer ${token}`;
+  return h;
+}
+
+function brl(value) {
+  return Number(value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+function prettyLabel(value) {
+  return String(value || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .trim();
+}
+
+function formatDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('pt-BR');
+}
+
+function statusBadge(value) {
+  const normalized = String(value || '').toLowerCase();
+  const cls = ['pago', 'aprovado', 'confirmado', 'ativo'].includes(normalized)
+    ? 'badge-success'
+    : ['cancelado', 'excluido', 'inativo'].includes(normalized)
+      ? 'badge-danger'
+      : ['pendente', 'em_pagamento'].includes(normalized)
+        ? 'badge-warning'
+        : 'badge-neutral';
+  return `<span class="badge ${cls}">${String(value || '—').toUpperCase()}</span>`;
+}
+
+function setHidden(elementId, hidden) {
+  document.getElementById(elementId).classList.toggle('hidden', hidden);
+}
+
+async function loadClientes() {
+  const response = await fetch('/api/clientes', { headers: headers() });
+  const data = await response.json().catch(() => []);
+  clientes = Array.isArray(data) ? data : [];
+  const select = document.getElementById('clienteRelatorio');
+  select.innerHTML = '<option value="">Selecione um cliente</option>' + clientes.map((cliente) => `<option value="${cliente.id_cliente}">${cliente.nome}</option>`).join('');
+}
+
+function syncUserSelector() {
+  const manualId = document.getElementById('idCliente').value;
+  const select = document.getElementById('clienteRelatorio');
+  if (manualId && clientes.some((cliente) => String(cliente.id_cliente) === String(manualId))) {
+    select.value = manualId;
+  }
+}
+
+function updateFilterVisibility() {
+  const isUsuario = document.getElementById('tipo').value === 'usuario';
+  setHidden('generic-report', isUsuario);
+  setHidden('user-report', !isUsuario);
+  setHidden('data-inicio-wrap', isUsuario);
+  setHidden('data-fim-wrap', isUsuario);
+  setHidden('status-wrap', isUsuario);
+  setHidden('id-cliente-wrap', isUsuario);
+  setHidden('cliente-relatorio-wrap', !isUsuario);
+  document.getElementById('buscar').textContent = isUsuario ? 'Gerar Relatório' : 'Buscar';
+  if (isUsuario) syncUserSelector();
+}
+
+function paramsFromUI() {
+  const tipo = document.getElementById('tipo').value;
+  const di = document.getElementById('dataInicio').value;
+  const df = document.getElementById('dataFim').value;
+  const st = document.getElementById('status').value;
+  const idc = tipo === 'usuario' ? document.getElementById('clienteRelatorio').value : document.getElementById('idCliente').value;
+  const q = new URLSearchParams();
+  if (di) q.set('dataInicio', di);
+  if (df) q.set('dataFim', df);
+  if (st) q.set('status', st);
+  if (tipo === 'usuario' && idc) q.set('id_cliente', idc);
+  return { tipo, query: q.toString() ? `?${q.toString()}` : '' };
+}
+
+function drawRows(rows) {
+  const tableHead = document.querySelector('#tbl thead');
+  const tableBody = document.querySelector('#tbl tbody');
+  tableHead.innerHTML = '';
+  tableBody.innerHTML = '';
+
+  if (!rows.length) {
+    tableHead.innerHTML = '<tr><th>Resultado</th></tr>';
+    tableBody.innerHTML = '<tr><td><div class="empty-state">Sem dados para os filtros informados.</div></td></tr>';
+    return;
+  }
+
+  const keys = Object.keys(rows[0]);
+  const htr = document.createElement('tr');
+  keys.forEach(k => {
+    const th = document.createElement('th');
+    th.textContent = k;
+    htr.appendChild(th);
+  });
+  tableHead.appendChild(htr);
+
+  rows.forEach(r => {
+    const tr = document.createElement('tr');
+    keys.forEach(k => {
+      const td = document.createElement('td');
+      const value = r[k];
+      td.textContent = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
+      tr.appendChild(td);
+    });
+    tableBody.appendChild(tr);
+  });
+}
+
+function drawKpis(totais) {
+  const wrap = document.getElementById('kpis');
+  wrap.innerHTML = '';
+  const entries = Object.entries(totais || {});
+  if (!entries.length) return;
+
+  entries.forEach(([key, value]) => {
+    const panel = document.createElement('div');
+    panel.className = 'kpi-panel';
+    const label = document.createElement('p');
+    label.className = 'kpi-label';
+    label.textContent = prettyLabel(key);
+    const val = document.createElement('p');
+    val.className = 'kpi-value';
+    val.textContent = typeof value === 'number' ? String(value) : JSON.stringify(value);
+    panel.appendChild(val);
+    panel.appendChild(label);
+    wrap.appendChild(panel);
+  });
+}
+
+function drawUserSummary(cliente) {
+  const summary = document.getElementById('user-summary');
+  if (!cliente) {
+    summary.classList.add('hidden');
+    summary.innerHTML = '';
+    return;
+  }
+  summary.classList.remove('hidden');
+  summary.innerHTML = `
+    <div>
+      <h3 style="margin:0 0 8px">${cliente.nome || 'Cliente'}</h3>
+      <p class="muted-text" style="margin:0">Cliente #${cliente.id_cliente} · Status: ${String(cliente.status || '—').toUpperCase()}</p>
+    </div>
+    <div class="report-summary-metrics">
+      <div class="detail-metric"><span>Limite de crédito</span><strong>${brl(cliente.limite_credito)}</strong></div>
+      <div class="detail-metric"><span>Crédito utilizado</span><strong>${brl(cliente.credito_utilizado)}</strong></div>
+      <div class="detail-metric"><span>Saldo restante</span><strong>${brl(cliente.saldo_restante)}</strong></div>
+    </div>
+  `;
+}
+
+function drawUserKpis(totais) {
+  const wrap = document.getElementById('user-kpis');
+  wrap.innerHTML = '';
+  const preferredOrder = ['totalPedidos', 'valorTotalPedidos', 'totalPagamentos', 'valorTotalPagamentos', 'pendente', 'confirmado', 'pago', 'excluido', 'cancelado', 'em_pagamento'];
+  const entries = Object.entries(totais || {}).filter(([key]) => !['limiteCredito', 'saldoRestante', 'creditoUtilizado'].includes(key));
+  entries.sort((a, b) => {
+    const ai = preferredOrder.indexOf(a[0]);
+    const bi = preferredOrder.indexOf(b[0]);
+    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+  });
+  entries.forEach(([key, value]) => {
+    const panel = document.createElement('div');
+    panel.className = 'kpi-panel';
+    panel.innerHTML = `
+      <p class="kpi-label">${prettyLabel(key)}</p>
+      <p class="kpi-value">${key.toLowerCase().includes('valor') ? brl(value) : value}</p>
+    `;
+    wrap.appendChild(panel);
+  });
+}
+
+function renderPagedTable(config) {
+  const totalPages = Math.max(1, Math.ceil(config.rows.length / pageSize));
+  const safePage = Math.min(config.page, totalPages);
+  const start = (safePage - 1) * pageSize;
+  const pageRows = config.rows.slice(start, start + pageSize);
+  document.getElementById(config.pageId).textContent = `Página ${safePage} de ${totalPages}`;
+  document.getElementById(config.prevId).disabled = safePage === 1;
+  document.getElementById(config.nextId).disabled = safePage === totalPages;
+  document.getElementById(config.titleId).textContent = `${config.titleText} (${config.rows.length})`;
+
+  const thead = document.querySelector(`#${config.tableId} thead`);
+  const tbody = document.querySelector(`#${config.tableId} tbody`);
+  thead.innerHTML = `<tr>${config.columns.map((column) => `<th>${column.label}</th>`).join('')}</tr>`;
+  if (!pageRows.length) {
+    tbody.innerHTML = `<tr><td colspan="${config.columns.length}"><div class="empty-state">Sem dados para este cliente.</div></td></tr>`;
+    return safePage;
+  }
+  tbody.innerHTML = pageRows.map((row) => `<tr>${config.columns.map((column) => `<td>${column.render(row)}</td>`).join('')}</tr>`).join('');
+  return safePage;
+}
+
+function renderUserTables() {
+  userPedidosPage = renderPagedTable({
+    tableId: 'user-pedidos-table',
+    pageId: 'pedidos-page',
+    prevId: 'pedidos-prev',
+    nextId: 'pedidos-next',
+    rows: userPedidos,
+    columns: [
+      { label: 'ID', render: (row) => `#${row.id_pedido ?? row.id ?? '—'}` },
+      { label: 'Data', render: (row) => formatDate(row.data) },
+      { label: 'Status', render: (row) => statusBadge(row.status) },
+      { label: 'Total', render: (row) => brl(row.total) },
+    ],
+    page: userPedidosPage,
+    titleId: 'pedidos-title',
+    titleText: 'Pedidos',
+  });
+
+  userPagamentosPage = renderPagedTable({
+    tableId: 'user-pagamentos-table',
+    pageId: 'pagamentos-page',
+    prevId: 'pagamentos-prev',
+    nextId: 'pagamentos-next',
+    rows: userPagamentos,
+    columns: [
+      { label: 'ID', render: (row) => `#${row.id_pagamento ?? '—'}` },
+      { label: 'Data', render: (row) => formatDate(row.data_criacao || row.data_pagamento) },
+      { label: 'Status', render: (row) => statusBadge(row.status) },
+      { label: 'Valor', render: (row) => brl(row.valor) },
+    ],
+    page: userPagamentosPage,
+    titleId: 'pagamentos-title',
+    titleText: 'Pagamentos',
+  });
+}
+
+function drawUserReport(data) {
+  userPedidos = Array.isArray(data.pedidos) ? data.pedidos : [];
+  userPagamentos = Array.isArray(data.pagamentos) ? data.pagamentos : [];
+  userPedidosPage = 1;
+  userPagamentosPage = 1;
+  drawUserSummary(data.cliente);
+  drawUserKpis(data.totais || {});
+  renderUserTables();
+}
+
+async function buscarRelatorio() {
+  const { tipo, query } = paramsFromUI();
+  const endpoint = `/api/relatorios/${tipo}${query}`;
+  const res = await fetch(endpoint, { headers: headers() });
+  const data = await res.json();
+  if (!res.ok) {
+    alert(data.error || 'Falha ao buscar relatorio');
+    return;
+  }
+
+  drawKpis(data.totais || {});
+
+  if (tipo === 'usuario') {
+    drawUserReport(data);
+    return;
+  }
+
+  drawRows(Array.isArray(data.dados) ? data.dados : []);
+}
+
+document.getElementById('tipo').addEventListener('change', updateFilterVisibility);
+document.getElementById('clienteRelatorio').addEventListener('change', (event) => {
+  document.getElementById('idCliente').value = event.target.value || '';
+});
+document.getElementById('pedidos-prev').addEventListener('click', () => {
+  userPedidosPage = Math.max(1, userPedidosPage - 1);
+  renderUserTables();
+});
+document.getElementById('pedidos-next').addEventListener('click', () => {
+  userPedidosPage += 1;
+  renderUserTables();
+});
+document.getElementById('pagamentos-prev').addEventListener('click', () => {
+  userPagamentosPage = Math.max(1, userPagamentosPage - 1);
+  renderUserTables();
+});
+document.getElementById('pagamentos-next').addEventListener('click', () => {
+  userPagamentosPage += 1;
+  renderUserTables();
+});
+document.getElementById('buscar').addEventListener('click', buscarRelatorio);
+loadClientes().then(() => {
+  document.getElementById('tipo').value = 'usuario';
+  updateFilterVisibility();
+  const firstCliente = clientes[0];
+  if (firstCliente) {
+    document.getElementById('clienteRelatorio').value = String(firstCliente.id_cliente);
+    document.getElementById('idCliente').value = String(firstCliente.id_cliente);
+  }
+  return buscarRelatorio();
+});
+</script>
+{% endblock %}

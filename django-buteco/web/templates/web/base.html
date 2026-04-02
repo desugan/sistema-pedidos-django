@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  {% load static %}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BUTECO TI</title>
+  <link rel="stylesheet" href="{% static 'web/app.css' %}">
+</head>
+<body>
+  <nav>
+    <div class="brand-wrap">
+      <div class="brand-mark">🍺</div>
+      <div>
+        <div class="brand">BUTECO TI</div>
+        <div class="version-pill">
+          <span>V1.3 | 4/2026</span>
+          <span id="health-dot" class="status-dot status-partial"></span>
+        </div>
+      </div>
+    </div>
+    <div class="nav-content">
+      {% if user %}
+      <div class="app-search">
+        <span style="color:#94a3b8">⌕</span>
+        <input id="global-search" placeholder="Pesquisar nesta página..." value="{{ request.GET.q|default:'' }}">
+      </div>
+      <span class="nav-user">Usuario ativo: {{ user.usuario }}</span>
+      {% endif %}
+      <div class="nav-links">
+        <a class="chip" href="/pedidos">Pedidos</a>
+        <a class="chip" href="/pagamentos">Pagamentos</a>
+        {% if user.id_perfil == 1 %}
+          <a class="chip" href="/clientes">Clientes</a>
+          <a class="chip" href="/produtos">Produtos</a>
+          <a class="chip" href="/fornecedores">Fornecedores</a>
+          <a class="chip" href="/usuarios">Usuarios</a>
+          <a class="chip" href="/lancamentos">Lancamentos</a>
+        {% endif %}
+        <a class="chip" href="/relatorios">Relatorios</a>
+        <a class="chip" href="/mudar-senha">Mudar Senha</a>
+        <a class="chip danger" href="/logout">Sair</a>
+      </div>
+    </div>
+  </nav>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  {% if user %}
+  <script>
+    const searchInput = document.getElementById('global-search');
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        const url = new URL(window.location.href);
+        const value = searchInput.value.trim();
+        if (value) {
+          url.searchParams.set('q', value);
+        } else {
+          url.searchParams.delete('q');
+        }
+        window.history.replaceState({}, '', url.toString());
+        window.dispatchEvent(new CustomEvent('global-search-changed', { detail: value }));
+      });
+    }
+
+    fetch('/health')
+      .then((r) => r.json())
+      .then((data) => {
+        const dot = document.getElementById('health-dot');
+        if (!dot) return;
+        dot.classList.remove('status-online', 'status-partial', 'status-offline');
+        if (data.api && data.database) {
+          dot.classList.add('status-online');
+        } else if (data.api || data.database) {
+          dot.classList.add('status-partial');
+        } else {
+          dot.classList.add('status-offline');
+        }
+      })
+      .catch(() => {
+        const dot = document.getElementById('health-dot');
+        if (dot) {
+          dot.classList.remove('status-online', 'status-partial');
+          dot.classList.add('status-offline');
+        }
+      });
+  </script>
+  {% endif %}
+</body>
+</html>

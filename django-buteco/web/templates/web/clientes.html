@@ -1,0 +1,135 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="split-layout">
+  <section class="stack-col">
+    <div class="card">
+      <div class="toolbar-row">
+        <div>
+          <h2 style="margin:0">Clientes</h2>
+          <p class="muted-text" style="margin:6px 0 0">Cadastro, limite de crédito e monitoramento de risco.</p>
+        </div>
+        <button id="novo-cliente" type="button" class="btn-primary">Novo cliente</button>
+      </div>
+      <div id="clientes-kpis" class="kpi-grid"></div>
+    </div>
+
+    <div class="card hidden" id="cliente-form-card">
+      <div class="toolbar-row">
+        <h3 id="cliente-form-title" style="margin:0">Novo cliente</h3>
+        <button id="cancelar-cliente" type="button" class="btn-secondary">Cancelar</button>
+      </div>
+      <form id="cliente-form" class="grid-form">
+        <label><span>Nome</span><input id="cliente-nome" required></label>
+        <label><span>Status</span><select id="cliente-status"><option value="ATIVO">ATIVO</option><option value="INATIVO">INATIVO</option><option value="INADIMPLENTE">INADIMPLENTE</option></select></label>
+        <label><span>Limite de crédito</span><input id="cliente-limite" type="number" step="0.01" min="0" required></label>
+      </form>
+      <div style="display:flex; gap:8px; margin-top:8px;">
+        <button id="salvar-cliente" type="button" class="btn-primary">Salvar</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="overflow:auto">
+        <table id="clientes-table"><thead></thead><tbody></tbody></table>
+      </div>
+      <div class="pagination-row">
+        <span id="clientes-page" class="page-indicator-card">Página 1 de 1</span>
+        <div style="display:flex; gap:8px;"><button id="clientes-prev" type="button" class="btn-secondary">Anterior</button><button id="clientes-next" type="button" class="btn-secondary">Próxima</button></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="stack-col sidebar-col">
+    <div class="card">
+      <h3 style="margin-top:0">Resumo</h3>
+      <div id="cliente-highlight" class="empty-state">Selecione um cliente para ver detalhes.</div>
+    </div>
+  </aside>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+{{ token|json_script:'jwt-token' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+let clientes = [];
+let currentPage = 1;
+let editingId = null;
+let selectedId = null;
+const pageSize = 10;
+function headers(){ const h={'Content-Type':'application/json'}; if(token) h.Authorization=`Bearer ${token}`; return h; }
+function toast(msg, kind='ok'){ const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast ${kind}`; setTimeout(()=>t.className='toast hidden',2200); }
+function brl(v){ return Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}); }
+function querySearch(){ return new URL(window.location.href).searchParams.get('q') || ''; }
+function normalizeStatus(status){ return String(status||'').trim().toUpperCase() === 'INADINPLENTE' ? 'INADIMPLENTE' : String(status||'').trim().toUpperCase(); }
+function filteredClientes(){ const q=querySearch().trim().toLowerCase(); return clientes.filter(c=>!q||[String(c.id_cliente), c.nome, normalizeStatus(c.status), String(c.limite_credito||0), String(c.saldo_restante||0), String(c.pedido?.length||0)].some(v=>String(v).toLowerCase().includes(q))); }
+function renderKpis(){
+  const total = clientes.length;
+  const ativos = clientes.filter(c=>normalizeStatus(c.status)==='ATIVO').length;
+  const inadimplentes = clientes.filter(c=>normalizeStatus(c.status)==='INADIMPLENTE').length;
+  const limite = clientes.reduce((acc,c)=>acc+Number(c.limite_credito||0),0);
+  document.getElementById('clientes-kpis').innerHTML = `
+    <div class="kpi-panel"><p class="kpi-value">${total}</p><p class="kpi-label">Clientes</p></div>
+    <div class="kpi-panel"><p class="kpi-value">${ativos}</p><p class="kpi-label">Ativos</p></div>
+    <div class="kpi-panel"><p class="kpi-value">${inadimplentes}</p><p class="kpi-label">Em risco</p></div>
+    <div class="kpi-panel"><p class="kpi-value">${brl(limite)}</p><p class="kpi-label">Limite total</p></div>`;
+}
+function setForm(cliente=null){
+  editingId = cliente?.id_cliente || null;
+  document.getElementById('cliente-form-title').textContent = editingId ? `Editar cliente #${editingId}` : 'Novo cliente';
+  document.getElementById('cliente-nome').value = cliente?.nome || '';
+  document.getElementById('cliente-status').value = normalizeStatus(cliente?.status || 'ATIVO');
+  document.getElementById('cliente-limite').value = Number(cliente?.limite_credito || 0);
+  document.getElementById('cliente-form-card').classList.remove('hidden');
+}
+function clearForm(){ editingId=null; document.getElementById('cliente-form').reset(); document.getElementById('cliente-status').value='ATIVO'; document.getElementById('cliente-form-card').classList.add('hidden'); }
+function highlight(cliente){
+  selectedId = cliente?.id_cliente || null;
+  if(!cliente){ document.getElementById('cliente-highlight').outerHTML = '<div id="cliente-highlight" class="empty-state">Selecione um cliente para ver detalhes.</div>'; return; }
+  document.getElementById('cliente-highlight').outerHTML = `
+    <div id="cliente-highlight" class="detail-stack">
+      <div class="detail-row"><strong>${cliente.nome}</strong><span class="badge ${normalizeStatus(cliente.status)==='ATIVO' ? 'badge-success' : normalizeStatus(cliente.status)==='INADIMPLENTE' ? 'badge-danger' : 'badge-warning'}">${normalizeStatus(cliente.status)}</span></div>
+      <div class="detail-metric"><span>Limite</span><strong>${brl(cliente.limite_credito)}</strong></div>
+      <div class="detail-metric"><span>Utilizado</span><strong>${brl(cliente.credito_utilizado)}</strong></div>
+      <div class="detail-metric"><span>Saldo restante</span><strong>${brl(cliente.saldo_restante)}</strong></div>
+      <div class="detail-metric"><span>Pedidos</span><strong>${cliente.pedido?.length || 0}</strong></div>
+      <div class="detail-metric"><span>Pagamentos</span><strong>${cliente.pagamento?.length || 0}</strong></div>
+    </div>`;
+}
+function renderTable(){
+  const rows = filteredClientes();
+  const totalPages = Math.max(1, Math.ceil(rows.length/pageSize));
+  if(currentPage>totalPages) currentPage = totalPages;
+  const pageRows = rows.slice((currentPage-1)*pageSize, currentPage*pageSize);
+  document.getElementById('clientes-page').textContent = `Página ${currentPage} de ${totalPages}`;
+  document.getElementById('clientes-prev').disabled = currentPage===1;
+  document.getElementById('clientes-next').disabled = currentPage===totalPages;
+  document.querySelector('#clientes-table thead').innerHTML = '<tr><th>ID</th><th>Nome</th><th>Status</th><th>Limite</th><th>Saldo restante</th><th>Pedidos</th><th>Ações</th></tr>';
+  const tbody = document.querySelector('#clientes-table tbody');
+  if(!pageRows.length){ tbody.innerHTML='<tr><td colspan="7"><div class="empty-state">Nenhum cliente encontrado.</div></td></tr>'; return; }
+  tbody.innerHTML = pageRows.map(c=>`<tr class="${selectedId===c.id_cliente ? 'row-selected' : ''}"><td>${c.id_cliente}</td><td>${c.nome}</td><td><span class="badge ${normalizeStatus(c.status)==='ATIVO' ? 'badge-success' : normalizeStatus(c.status)==='INADIMPLENTE' ? 'badge-danger' : 'badge-warning'}">${normalizeStatus(c.status)}</span></td><td>${brl(c.limite_credito)}</td><td>${brl(c.saldo_restante)}</td><td>${c.pedido?.length || 0}</td><td><button type="button" class="btn-secondary" data-view="${c.id_cliente}">Resumo</button> <button type="button" class="btn-secondary" data-edit="${c.id_cliente}">Editar</button> <button type="button" class="btn-danger" data-delete="${c.id_cliente}">Excluir</button></td></tr>`).join('');
+  tbody.querySelectorAll('[data-view]').forEach(el=>el.addEventListener('click',()=>highlight(clientes.find(c=>c.id_cliente===Number(el.dataset.view)))));
+  tbody.querySelectorAll('[data-edit]').forEach(el=>el.addEventListener('click',()=>setForm(clientes.find(c=>c.id_cliente===Number(el.dataset.edit)))));
+  tbody.querySelectorAll('[data-delete]').forEach(el=>el.addEventListener('click',()=>removeCliente(Number(el.dataset.delete))));
+}
+async function loadClientes(){ const res=await fetch('/api/clientes',{headers:headers()}); clientes=await res.json(); renderKpis(); renderTable(); if(selectedId) highlight(clientes.find(c=>c.id_cliente===selectedId)); }
+async function saveCliente(){
+  const payload = { nome:document.getElementById('cliente-nome').value.trim(), status:document.getElementById('cliente-status').value, limite_credito:Number(document.getElementById('cliente-limite').value||0) };
+  const endpoint = editingId ? `/api/clientes/${editingId}` : '/api/clientes';
+  const method = editingId ? 'PUT' : 'POST';
+  const res = await fetch(endpoint,{method,headers:headers(),body:JSON.stringify(payload)});
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) return toast(data.error || 'Erro ao salvar cliente','error');
+  toast(editingId ? 'Cliente atualizado' : 'Cliente criado');
+  clearForm();
+  await loadClientes();
+}
+async function removeCliente(id){ if(!window.confirm('Excluir cliente?')) return; const res=await fetch(`/api/clientes/${id}`,{method:'DELETE',headers:headers()}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error || 'Erro ao excluir cliente','error'); toast('Cliente excluído'); if(selectedId===id) highlight(null); await loadClientes(); }
+document.getElementById('novo-cliente').addEventListener('click',()=>setForm());
+document.getElementById('cancelar-cliente').addEventListener('click',clearForm);
+document.getElementById('salvar-cliente').addEventListener('click',saveCliente);
+document.getElementById('clientes-prev').addEventListener('click',()=>{ currentPage=Math.max(1,currentPage-1); renderTable(); });
+document.getElementById('clientes-next').addEventListener('click',()=>{ currentPage+=1; renderTable(); });
+window.addEventListener('global-search-changed',()=>{ currentPage=1; renderTable(); });
+loadClientes();
+</script>
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="split-layout">
+  <section class="stack-col">
+    <div class="card">
+      <div class="toolbar-row">
+        <div>
+          <h2 style="margin:0">Produtos</h2>
+          <p class="muted-text" style="margin:6px 0 0">Preço, marca e saldo para operação diária.</p>
+        </div>
+      </div>
+      <form id="produto-form" class="grid-form compact-form"></form>
+      <div style="display:flex; gap:8px; margin-top:8px;"><button id="save-produto" type="button" class="btn-primary">Salvar</button><button id="cancel-produto" type="button" class="btn-secondary">Cancelar</button></div>
+    </div>
+    <div class="card">
+      <div id="produto-kpis" class="kpi-grid"></div>
+      <div style="overflow:auto"><table id="produtos-table"><thead></thead><tbody></tbody></table></div>
+      <div class="pagination-row"><span id="produtos-page" class="page-indicator-card">Página 1 de 1</span><div style="display:flex; gap:8px;"><button id="produtos-prev" type="button" class="btn-secondary">Anterior</button><button id="produtos-next" type="button" class="btn-secondary">Próxima</button></div></div>
+    </div>
+  </section>
+  <aside class="stack-col sidebar-col">
+    <div class="card"><h3 style="margin-top:0">Radar de estoque</h3><div id="produto-side" class="empty-state">Selecione um produto para ver indicadores.</div></div>
+  </aside>
+</div>
+<div id="toast" class="toast hidden"></div>
+{{ token|json_script:'jwt-token' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+let produtos=[]; let currentPage=1; let editId=null; let selectedId=null; const pageSize=10;
+function headers(){ const h={'Content-Type':'application/json'}; if(token) h.Authorization=`Bearer ${token}`; return h; }
+function toast(msg, kind='ok'){ const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast ${kind}`; setTimeout(()=>t.className='toast hidden',2200); }
+function brl(v){ return Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}); }
+function querySearch(){ return new URL(window.location.href).searchParams.get('q') || ''; }
+function filteredProdutos(){ const q=querySearch().trim().toLowerCase(); return produtos.filter(p=>!q||[String(p.id_produto), p.nome, p.marca, Number(p.valor).toFixed(2), String(Math.floor(p.saldo))].some(v=>String(v).toLowerCase().includes(q))); }
+function renderForm(produto=null){ editId=produto?.id_produto || null; document.getElementById('produto-form').innerHTML=`<label><span>Nome</span><input id="p-nome" value="${produto?.nome || ''}" required></label><label><span>Marca</span><input id="p-marca" value="${produto?.marca || ''}" required></label><label><span>Valor (R$)</span><input id="p-valor" type="number" step="0.01" min="0" value="${produto ? Number(produto.valor) : ''}" required></label><label><span>Quantidade em estoque</span><input id="p-saldo" type="number" step="1" min="0" value="${produto ? Math.floor(produto.saldo) : ''}" required></label>`; }
+function clearForm(){ editId=null; renderForm(); }
+function renderKpis(){ const total=produtos.length; const estoque=produtos.reduce((acc,p)=>acc+Math.floor(Number(p.saldo||0)),0); const valor=produtos.reduce((acc,p)=>acc+Number(p.valor||0),0); const baixos=produtos.filter(p=>Number(p.saldo||0)<=5).length; document.getElementById('produto-kpis').innerHTML=`<div class="kpi-panel"><p class="kpi-value">${total}</p><p class="kpi-label">Produtos</p></div><div class="kpi-panel"><p class="kpi-value">${estoque}</p><p class="kpi-label">Itens em estoque</p></div><div class="kpi-panel"><p class="kpi-value">${brl(valor)}</p><p class="kpi-label">Preço base somado</p></div><div class="kpi-panel"><p class="kpi-value">${baixos}</p><p class="kpi-label">Saldo baixo</p></div>`; }
+function renderSide(produto){ if(!produto){ document.getElementById('produto-side').outerHTML='<div id="produto-side" class="empty-state">Selecione um produto para ver indicadores.</div>'; return; } const saldo=Number(produto.saldo||0); document.getElementById('produto-side').outerHTML=`<div id="produto-side" class="detail-stack"><div class="detail-row"><strong>${produto.nome}</strong><span class="badge ${saldo > 10 ? 'badge-success' : saldo > 0 ? 'badge-warning' : 'badge-danger'}">${saldo > 10 ? 'ESTÁVEL' : saldo > 0 ? 'ATENÇÃO' : 'ZERADO'}</span></div><div class="detail-metric"><span>Marca</span><strong>${produto.marca}</strong></div><div class="detail-metric"><span>Preço</span><strong>${brl(produto.valor)}</strong></div><div class="detail-metric"><span>Saldo atual</span><strong>${Math.floor(saldo)}</strong></div><div class="detail-metric"><span>ID</span><strong>#${produto.id_produto}</strong></div></div>`; }
+function renderTable(){ const rows=filteredProdutos(); const totalPages=Math.max(1,Math.ceil(rows.length/pageSize)); if(currentPage>totalPages) currentPage=totalPages; const pageRows=rows.slice((currentPage-1)*pageSize,currentPage*pageSize); document.getElementById('produtos-page').textContent=`Página ${currentPage} de ${totalPages}`; document.getElementById('produtos-prev').disabled=currentPage===1; document.getElementById('produtos-next').disabled=currentPage===totalPages; document.querySelector('#produtos-table thead').innerHTML='<tr><th>ID</th><th>Nome</th><th>Marca</th><th>Valor</th><th>Saldo</th><th>Ações</th></tr>'; const tbody=document.querySelector('#produtos-table tbody'); if(!pageRows.length){ tbody.innerHTML='<tr><td colspan="6"><div class="empty-state">Nenhum produto encontrado.</div></td></tr>'; return; } tbody.innerHTML=pageRows.map(p=>`<tr class="${selectedId===p.id_produto ? 'row-selected' : ''}"><td>${p.id_produto}</td><td>${p.nome}</td><td>${p.marca}</td><td>${brl(p.valor)}</td><td>${Math.floor(p.saldo)}</td><td><button type="button" class="btn-secondary" data-view="${p.id_produto}">Ver</button> <button type="button" class="btn-secondary" data-edit="${p.id_produto}">Editar</button> <button type="button" class="btn-danger" data-delete="${p.id_produto}">Excluir</button></td></tr>`).join(''); tbody.querySelectorAll('[data-view]').forEach(el=>el.addEventListener('click',()=>{ selectedId=Number(el.dataset.view); renderSide(produtos.find(p=>p.id_produto===selectedId)); renderTable(); })); tbody.querySelectorAll('[data-edit]').forEach(el=>el.addEventListener('click',()=>renderForm(produtos.find(p=>p.id_produto===Number(el.dataset.edit))))); tbody.querySelectorAll('[data-delete]').forEach(el=>el.addEventListener('click',()=>removeProduto(Number(el.dataset.delete)))); }
+async function loadProdutos(){ const res=await fetch('/api/produtos',{headers:headers()}); produtos=await res.json(); renderKpis(); renderTable(); if(selectedId) renderSide(produtos.find(p=>p.id_produto===selectedId)); }
+async function saveProduto(){ const payload={ nome:document.getElementById('p-nome').value.trim(), marca:document.getElementById('p-marca').value.trim(), valor:Number(document.getElementById('p-valor').value||0), saldo:Math.max(0, Math.floor(Number(document.getElementById('p-saldo').value||0))) }; const endpoint=editId?`/api/produtos/${editId}`:'/api/produtos'; const method=editId?'PUT':'POST'; const res=await fetch(endpoint,{method,headers:headers(),body:JSON.stringify(payload)}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error||'Erro ao salvar produto','error'); toast(editId?'Produto atualizado':'Produto criado'); clearForm(); await loadProdutos(); }
+async function removeProduto(id){ if(!window.confirm('Excluir produto?')) return; const res=await fetch(`/api/produtos/${id}`,{method:'DELETE',headers:headers()}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error||'Erro ao excluir produto','error'); toast('Produto excluído'); if(selectedId===id){ selectedId=null; renderSide(null); } await loadProdutos(); }
+document.getElementById('save-produto').addEventListener('click',saveProduto); document.getElementById('cancel-produto').addEventListener('click',clearForm); document.getElementById('produtos-prev').addEventListener('click',()=>{ currentPage=Math.max(1,currentPage-1); renderTable(); }); document.getElementById('produtos-next').addEventListener('click',()=>{ currentPage+=1; renderTable(); }); window.addEventListener('global-search-changed',()=>{ currentPage=1; renderTable(); }); renderForm(); loadProdutos();
+</script>
+{% endblock %}

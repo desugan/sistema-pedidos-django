@@ -1,0 +1,287 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card">
+  <div class="toolbar-row">
+    <div>
+      <h2 style="margin:0">Pedidos</h2>
+      <p class="muted-text" style="margin:6px 0 0">Criação, acompanhamento e detalhamento dos pedidos.</p>
+    </div>
+    <div class="filter-bar">
+      <select id="month-filter" class="search-input" style="width:180px">
+        <option value="">Todos os meses</option>
+      </select>
+      <select id="status-filter" class="search-input" style="width:220px">
+        <option value="">Todos os status</option>
+        <option value="confirmado">Confirmado</option>
+        <option value="em_pagamento">Em pagamento</option>
+        <option value="pago">Pago</option>
+        <option value="cancelado">Cancelado</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:18px; padding:16px;">
+    <h3 style="margin-top:0">Criar novo pedido</h3>
+    <form id="pedido-form" class="grid-form grid-form-pedido"></form>
+    <div id="cliente-resumo" class="kpi-grid"></div>
+    <div id="draft-items" style="margin:12px 0"></div>
+    <button id="save-pedido" type="button" class="btn-primary">Criar pedido</button>
+  </div>
+
+  <div class="table-shell">
+    <table id="pedidos-table">
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="pagination-row">
+    <span id="pedidos-page" class="page-indicator-card">Página 1 de 1</span>
+    <div style="display:flex; gap:8px;">
+      <button id="pedidos-prev" type="button" class="btn-secondary">Anterior</button>
+      <button id="pedidos-next" type="button" class="btn-secondary">Próxima</button>
+    </div>
+  </div>
+</div>
+
+<div id="pedido-modal" class="modal hidden">
+  <div class="modal-card">
+    <div style="display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
+      <div>
+        <h3 id="pedido-modal-title" style="margin:0">Pedido</h3>
+        <p id="pedido-modal-meta" class="muted-text" style="margin:6px 0 0"></p>
+      </div>
+      <button id="pedido-modal-close" type="button" class="btn-secondary">Fechar</button>
+    </div>
+    <div id="pedido-modal-items" style="margin-top:14px"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+{{ token|json_script:'jwt-token' }}
+{{ user|json_script:'current-user' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+const user = JSON.parse(document.getElementById('current-user').textContent || '{}');
+const isAdmin = Number(user.id_perfil) === 1;
+const pageSize = 10;
+let pedidos = [];
+let produtos = [];
+let clientes = [];
+let draftItems = [];
+let currentPage = 1;
+let currentMonth = '';
+
+function getMonthOptions() {
+  const now = new Date();
+  const months = [];
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const val = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    const label = d.toLocaleString('pt-BR', { month: 'long', year: 'numeric' });
+    months.push({ val, label: label.charAt(0).toUpperCase() + label.slice(1) });
+  }
+  return months;
+}
+
+function setupMonthFilter() {
+  const sel = document.getElementById('month-filter');
+  const months = getMonthOptions();
+  sel.innerHTML = '<option value="">Todos os meses</option>' + months.map(m => `<option value="${m.val}">${m.label}</option>`).join('');
+  if (months.length > 0) {
+    sel.value = months[0].val;
+  }
+}
+
+function headers() {
+  const h = { 'Content-Type': 'application/json' };
+  if (token) h.Authorization = `Bearer ${token}`;
+  return h;
+}
+function toast(msg, kind='ok') {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = `toast ${kind}`;
+  setTimeout(() => t.className = 'toast hidden', 2200);
+}
+function brl(v) { return Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }); }
+function querySearch() { return new URL(window.location.href).searchParams.get('q') || ''; }
+
+function renderForm() {
+  const form = document.getElementById('pedido-form');
+  form.innerHTML = `
+    <label><span>Cliente</span><select id="cliente-id" ${isAdmin ? '' : 'disabled'}></select></label>
+    <label><span>Produto</span><select id="produto-nome"></select></label>
+    <label><span>Quantidade</span><input id="item-qtd" type="number" min="1" value="1"></label>
+    <label><span>Preço</span><input id="item-preco" type="number" step="0.01" value="0" readonly></label>
+    <label class="form-action"><span class="field-spacer">Ação</span><button id="add-item" type="button" class="btn-secondary form-action-button">Adicionar item</button></label>
+  `;
+
+  const clienteSelect = document.getElementById('cliente-id');
+  clienteSelect.innerHTML = '<option value="">Selecione cliente</option>' + clientes.map(c => `<option value="${c.id_cliente}">${c.id_cliente} - ${c.nome}</option>`).join('');
+  if (!isAdmin && user.id_cliente) clienteSelect.value = String(user.id_cliente);
+
+  const produtoSelect = document.getElementById('produto-nome');
+  produtoSelect.innerHTML = '<option value="">Selecione produto</option>' + produtos.map(p => `<option value="${p.nome}">${p.nome} - Saldo: ${Math.floor(p.saldo)} - Valor: ${brl(p.valor)}</option>`).join('');
+  produtoSelect.addEventListener('change', () => {
+    const produto = produtos.find(p => p.nome === produtoSelect.value);
+    document.getElementById('item-preco').value = produto ? String(produto.valor) : '0';
+  });
+
+  document.getElementById('add-item').addEventListener('click', () => {
+    const produtoNome = produtoSelect.value;
+    const quantidade = Number(document.getElementById('item-qtd').value || 0);
+    const precoUnitario = Number(document.getElementById('item-preco').value || 0);
+    if (!produtoNome || quantidade <= 0) return toast('Informe item válido', 'error');
+    draftItems.push({ produtoNome, quantidade, precoUnitario });
+    renderDraft();
+    renderClienteResumo();
+  });
+
+  document.getElementById('save-pedido').addEventListener('click', createPedido);
+}
+
+function selectedCliente() {
+  const cid = Number(document.getElementById('cliente-id').value || 0);
+  return clientes.find(c => c.id_cliente === cid) || null;
+}
+function clienteSaldo(cliente) {
+  const limite = Number(cliente?.limite_credito || cliente?.financeiro?.limite_credito || 0);
+  const usado = Number(cliente?.credito_utilizado || cliente?.financeiro?.saldo_utilizado || 0);
+  return limite - usado;
+}
+function draftTotal() { return draftItems.reduce((acc, item) => acc + Number(item.quantidade) * Number(item.precoUnitario), 0); }
+function renderClienteResumo() {
+  const wrap = document.getElementById('cliente-resumo');
+  const cliente = selectedCliente();
+  if (!cliente) { wrap.innerHTML = ''; return; }
+  const saldo = clienteSaldo(cliente);
+  const total = draftTotal();
+  wrap.innerHTML = `
+    <div class="kpi-panel"><p class="kpi-value">${cliente.nome}</p><p class="kpi-label">Cliente</p></div>
+    <div class="kpi-panel"><p class="kpi-value">${brl(cliente.limite_credito || 0)}</p><p class="kpi-label">Limite</p></div>
+    <div class="kpi-panel"><p class="kpi-value">${brl(saldo)}</p><p class="kpi-label">Saldo restante</p></div>
+    <div class="kpi-panel"><p class="kpi-value">${brl(total)}</p><p class="kpi-label">Pedido atual</p></div>
+  `;
+}
+function renderDraft() {
+  const wrap = document.getElementById('draft-items');
+  if (!draftItems.length) { wrap.innerHTML = '<div class="empty-state">Nenhum item no pedido.</div>'; return; }
+  wrap.innerHTML = draftItems.map((item, index) => `<span class="chip" style="margin-right:8px; margin-bottom:8px; display:inline-flex; gap:8px;">${item.produtoNome} (${item.quantidade}) <button type="button" data-remove="${index}" class="btn-danger" style="padding:2px 8px">x</button></span>`).join('');
+  wrap.querySelectorAll('[data-remove]').forEach(btn => btn.addEventListener('click', () => {
+    draftItems = draftItems.filter((_, i) => i !== Number(btn.dataset.remove));
+    renderDraft();
+    renderClienteResumo();
+  }));
+}
+async function createPedido() {
+  const clienteId = Number(document.getElementById('cliente-id').value || 0);
+  if (!clienteId || !draftItems.length) return toast('Informe cliente e ao menos um item', 'error');
+  const res = await fetch('/api/pedidos', { method: 'POST', headers: headers(), body: JSON.stringify({ clienteId, itens: draftItems }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(data.error || 'Erro ao criar pedido', 'error');
+  draftItems = [];
+  renderDraft();
+  renderClienteResumo();
+  toast('Pedido criado com sucesso');
+  await loadPedidos();
+}
+
+function filteredPedidos() {
+  const q = querySearch().trim().toLowerCase();
+  const status = document.getElementById('status-filter').value;
+  const month = document.getElementById('month-filter').value;
+  return pedidos.filter(p => {
+    if (status && p.status !== status) return false;
+    if (month && p.createdAt) {
+      const pDate = new Date(p.createdAt);
+      const pMonth = pDate.getFullYear() + '-' + String(pDate.getMonth() + 1).padStart(2, '0');
+      if (pMonth !== month) return false;
+    }
+    if (!q) return true;
+    return [String(p.id), String(p.clienteId), p.clienteNome || '', p.status, String(p.total)].some(v => String(v).toLowerCase().includes(q));
+  });
+}
+function statusBadge(value) {
+  const v = String(value || '').toLowerCase();
+  const cls = ['pago', 'confirmado'].includes(v) ? 'badge-success' : ['cancelado'].includes(v) ? 'badge-danger' : v === 'em_pagamento' ? 'badge-warning' : 'badge-neutral';
+  return `<span class="badge ${cls}">${String(value).toUpperCase()}</span>`;
+}
+async function loadPedidos() {
+  const month = document.getElementById('month-filter').value;
+  let endpoint = isAdmin ? '/api/pedidos' : `/api/pedidos/cliente/${user.id_cliente}`;
+  if (month) endpoint += `?month=${month}`;
+  const res = await fetch(endpoint, { headers: headers() });
+  pedidos = await res.json();
+  renderPedidosTable();
+}
+function renderPedidosTable() {
+  const rows = filteredPedidos();
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  if (currentPage > totalPages) currentPage = totalPages;
+  const start = (currentPage - 1) * pageSize;
+  const pageRows = rows.slice(start, start + pageSize);
+  document.getElementById('pedidos-page').textContent = `Página ${currentPage} de ${totalPages}`;
+  document.getElementById('pedidos-prev').disabled = currentPage === 1;
+  document.getElementById('pedidos-next').disabled = currentPage === totalPages;
+  const thead = document.querySelector('#pedidos-table thead');
+  const tbody = document.querySelector('#pedidos-table tbody');
+  thead.innerHTML = '<tr><th>ID</th><th>Cliente</th><th>Data</th><th>Total</th><th>Status</th><th>Detalhes</th>' + (isAdmin ? '<th>Ações</th>' : '') + '</tr>';
+  if (!pageRows.length) {
+    tbody.innerHTML = `<tr><td colspan="${isAdmin ? 7 : 6}"><div class="empty-state">Nenhum pedido encontrado.</div></td></tr>`;
+    return;
+  }
+  tbody.innerHTML = pageRows.map(p => `
+    <tr>
+      <td>${p.id}</td>
+      <td>${isAdmin ? (p.clienteNome || p.clienteId) : 'Você'}</td>
+      <td>${p.createdAt ? new Date(p.createdAt).toLocaleDateString('pt-BR') : '—'}</td>
+      <td>${brl(p.total)}</td>
+      <td>${statusBadge(p.status)}</td>
+      <td><button type="button" class="btn-secondary" data-details="${p.id}">Ver pedido</button></td>
+      ${isAdmin ? `<td><div class="actions-inline"><button type="button" class="btn-secondary" data-confirm="${p.id}">Confirmar</button><button type="button" class="btn-danger" data-cancel="${p.id}">Cancelar</button></div></td>` : ''}
+    </tr>
+  `).join('');
+  tbody.querySelectorAll('[data-details]').forEach(btn => btn.addEventListener('click', () => openPedidoModal(Number(btn.dataset.details))));
+  tbody.querySelectorAll('[data-confirm]').forEach(btn => btn.addEventListener('click', () => updateStatus(Number(btn.dataset.confirm), 'confirmado')));
+  tbody.querySelectorAll('[data-cancel]').forEach(btn => btn.addEventListener('click', () => updateStatus(Number(btn.dataset.cancel), 'cancelado')));
+}
+async function updateStatus(id, status) {
+  const res = await fetch(`/api/pedidos/${id}/status`, { method: 'PATCH', headers: headers(), body: JSON.stringify({ status }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(data.error || 'Erro ao atualizar status', 'error');
+  toast('Status atualizado com sucesso');
+  await loadPedidos();
+}
+async function openPedidoModal(id) {
+  const pedido = pedidos.find(p => p.id === id);
+  const res = await fetch(`/api/pedidos/${id}/itens`, { headers: headers() });
+  const items = await res.json().catch(() => []);
+  document.getElementById('pedido-modal-title').textContent = `Pedido #${id}`;
+  document.getElementById('pedido-modal-meta').textContent = `Cliente ${pedido?.clienteNome || pedido?.clienteId || ''} | Status: ${String(pedido?.status || '').toUpperCase()} | Total: ${brl(pedido?.total || 0)}`;
+  document.getElementById('pedido-modal-items').innerHTML = items.length ? items.map(item => `<div class="card" style="margin-bottom:8px"><strong>${item.produtoNome}</strong><div class="muted-text">Quantidade: ${item.quantidade} | Unitário: ${brl(item.precoUnitario)} | Subtotal: ${brl(item.subtotal || item.quantidade * item.precoUnitario)}</div></div>`).join('') : '<div class="empty-state">Este pedido não possui itens disponíveis para visualização.</div>';
+  document.getElementById('pedido-modal').classList.remove('hidden');
+}
+async function loadBaseData() {
+  const [clientesRes, produtosRes] = await Promise.all([
+    fetch('/api/clientes', { headers: headers() }),
+    fetch('/api/produtos', { headers: headers() }),
+  ]);
+  clientes = await clientesRes.json();
+  produtos = (await produtosRes.json()).filter(p => Number(p.saldo) > 0);
+  renderForm();
+  renderDraft();
+  renderClienteResumo();
+}
+
+document.getElementById('status-filter').addEventListener('change', () => { currentPage = 1; renderPedidosTable(); });
+document.getElementById('month-filter').addEventListener('change', () => { currentPage = 1; loadPedidos(); });
+document.getElementById('pedidos-prev').addEventListener('click', () => { currentPage = Math.max(1, currentPage - 1); renderPedidosTable(); });
+document.getElementById('pedidos-next').addEventListener('click', () => { currentPage += 1; renderPedidosTable(); });
+document.getElementById('pedido-modal-close').addEventListener('click', () => document.getElementById('pedido-modal').classList.add('hidden'));
+document.getElementById('cliente-resumo').addEventListener('change', renderClienteResumo);
+window.addEventListener('global-search-changed', () => { currentPage = 1; renderPedidosTable(); });
+document.addEventListener('change', (e) => { if (e.target && e.target.id === 'cliente-id') renderClienteResumo(); });
+setupMonthFilter();
+loadBaseData().then(loadPedidos);
+</script>
+{% endblock %}

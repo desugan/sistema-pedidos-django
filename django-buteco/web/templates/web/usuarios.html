@@ -1,0 +1,71 @@
+{% extends 'web/base.html' %}
+{% block content %}
+<div class="card">
+  <div class="toolbar-row">
+    <div>
+      <h2 style="margin:0">Usuarios</h2>
+      <p class="muted-text" style="margin:6px 0 0">Gestão de usuários, perfis e auditoria básica de login.</p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px;">
+    <h3 style="margin-top:0">Novo usuário</h3>
+    <form id="usuario-form" class="grid-form"></form>
+    <div style="display:flex; gap:8px;"><button id="save-user" type="button" class="btn-primary">Salvar</button><button id="cancel-edit" type="button" class="btn-secondary">Cancelar edição</button></div>
+  </div>
+
+  <div style="overflow:auto"><table id="usuarios-table"><thead></thead><tbody></tbody></table></div>
+  <div class="pagination-row">
+    <span id="users-page" class="page-indicator-card">Página 1 de 1</span>
+    <div style="display:flex; gap:8px;"><button id="users-prev" type="button" class="btn-secondary">Anterior</button><button id="users-next" type="button" class="btn-secondary">Próxima</button></div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:18px;">
+  <div class="toolbar-row">
+    <h3 style="margin:0">Log de tentativas de login</h3>
+    <button id="toggle-log" class="btn-secondary" type="button">Ver log</button>
+  </div>
+  <div id="login-log-wrap" class="hidden" style="overflow:auto"><table id="login-log-table"><thead></thead><tbody></tbody></table></div>
+</div>
+<div id="toast" class="toast hidden"></div>
+{{ token|json_script:'jwt-token' }}
+<script>
+const token = JSON.parse(document.getElementById('jwt-token').textContent || '""');
+let usuarios = []; let perfis = []; let clientes = []; let loginLog = []; let editId = null; let currentPage = 1; const pageSize = 10;
+function headers(){ const h = {'Content-Type':'application/json'}; if (token) h.Authorization = `Bearer ${token}`; return h; }
+function toast(msg, kind='ok'){ const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast ${kind}`; setTimeout(()=>t.className='toast hidden',2200); }
+function querySearch(){ return new URL(window.location.href).searchParams.get('q') || ''; }
+function filteredUsers(){ const q=querySearch().trim().toLowerCase(); return usuarios.filter(u => !q || [String(u.id_usuario), u.usuario, String(u.id_cliente), String(u.id_perfil), u.cliente_nome || '', u.perfil_nome || ''].some(v => String(v).toLowerCase().includes(q))); }
+function renderForm(){
+  const form=document.getElementById('usuario-form');
+  form.innerHTML=`
+    <label><span>Usuário</span><input id="u-usuario"></label>
+    <label><span>Senha</span><input id="u-senha" type="password"></label>
+    <label><span>Cliente</span><select id="u-cliente"></select></label>
+    <label><span>Perfil</span><select id="u-perfil"></select></label>`;
+  document.getElementById('u-cliente').innerHTML='<option value="0">Selecione cliente</option>'+clientes.map(c=>`<option value="${c.id_cliente}">${c.nome}</option>`).join('');
+  document.getElementById('u-perfil').innerHTML='<option value="0">Selecione perfil</option>'+perfis.map(p=>`<option value="${p.id_perfil}">${p.perfil}</option>`).join('');
+}
+function resetForm(){ editId=null; document.getElementById('u-usuario').value=''; document.getElementById('u-senha').value=''; document.getElementById('u-cliente').value='0'; document.getElementById('u-perfil').value='0'; }
+async function saveUser(){
+  const payload={ usuario:document.getElementById('u-usuario').value, senha:document.getElementById('u-senha').value, id_cliente:Number(document.getElementById('u-cliente').value||0), id_perfil:Number(document.getElementById('u-perfil').value||0)};
+  const endpoint = editId ? `/api/usuarios/${editId}` : '/api/usuarios';
+  const method = editId ? 'PUT' : 'POST';
+  if (editId && !payload.senha) delete payload.senha;
+  const res=await fetch(endpoint,{method,headers:headers(),body:JSON.stringify(payload)});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok) return toast(data.error||'Erro ao salvar usuário','error');
+  toast(editId ? 'Usuário atualizado' : 'Usuário criado');
+  resetForm();
+  await loadUsers();
+}
+async function resetSenha(id){ const res=await fetch(`/api/usuarios/${id}/reset-senha`,{method:'POST',headers:headers()}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error||'Erro ao resetar senha','error'); toast('Senha resetada para 123456'); }
+async function loadUsers(){ const res=await fetch('/api/usuarios',{headers:headers()}); usuarios=await res.json(); renderUsers(); }
+function renderUsers(){ const rows=filteredUsers(); const totalPages=Math.max(1,Math.ceil(rows.length/pageSize)); if(currentPage>totalPages) currentPage=totalPages; const pageRows=rows.slice((currentPage-1)*pageSize,currentPage*pageSize); document.getElementById('users-page').textContent=`Página ${currentPage} de ${totalPages}`; document.getElementById('users-prev').disabled=currentPage===1; document.getElementById('users-next').disabled=currentPage===totalPages; document.querySelector('#usuarios-table thead').innerHTML='<tr><th>ID</th><th>Usuário</th><th>Cliente</th><th>Perfil</th><th>Ações</th></tr>'; const tbody=document.querySelector('#usuarios-table tbody'); if(!pageRows.length){ tbody.innerHTML='<tr><td colspan="5"><div class="empty-state">Nenhum usuário encontrado.</div></td></tr>'; return; } tbody.innerHTML=pageRows.map(u=>`<tr><td>${u.id_usuario}</td><td>${u.usuario}</td><td>${u.cliente_nome||u.id_cliente}</td><td>${u.perfil_nome||u.id_perfil}</td><td><button type="button" class="btn-secondary" data-edit="${u.id_usuario}">Editar</button> <button type="button" class="btn-secondary" data-reset="${u.id_usuario}">Reset senha</button> <button type="button" class="btn-danger" data-delete="${u.id_usuario}">Excluir</button></td></tr>`).join(''); tbody.querySelectorAll('[data-edit]').forEach(el=>el.addEventListener('click',()=>{ const u=usuarios.find(x=>x.id_usuario===Number(el.dataset.edit)); if(!u)return; editId=u.id_usuario; document.getElementById('u-usuario').value=u.usuario; document.getElementById('u-senha').value=''; document.getElementById('u-cliente').value=String(u.id_cliente); document.getElementById('u-perfil').value=String(u.id_perfil); })); tbody.querySelectorAll('[data-reset]').forEach(el=>el.addEventListener('click',()=>resetSenha(Number(el.dataset.reset)))); tbody.querySelectorAll('[data-delete]').forEach(el=>el.addEventListener('click',async()=>{ if(!window.confirm('Excluir usuário?')) return; const id=Number(el.dataset.delete); const res=await fetch(`/api/usuarios/${id}`,{method:'DELETE',headers:headers()}); const data=await res.json().catch(()=>({})); if(!res.ok) return toast(data.error||'Erro ao excluir usuário','error'); toast('Usuário excluído'); await loadUsers(); })); }
+async function loadBase(){ const [pr,cr]=await Promise.all([fetch('/api/usuarios/perfis',{headers:headers()}),fetch('/api/clientes',{headers:headers()})]); perfis=await pr.json(); clientes=await cr.json(); renderForm(); }
+async function loadLoginLog(){ const res=await fetch('/api/auth/login-log',{headers:headers()}); loginLog=await res.json(); const wrap=document.getElementById('login-log-wrap'); wrap.classList.remove('hidden'); document.querySelector('#login-log-table thead').innerHTML='<tr><th>Data/Hora</th><th>Usuário</th><th>Status</th><th>Motivo</th><th>IP</th></tr>'; const tbody=document.querySelector('#login-log-table tbody'); tbody.innerHTML=loginLog.length ? loginLog.map(entry=>`<tr><td>${new Date(entry.timestamp).toLocaleString('pt-BR')}</td><td>${entry.usuario}</td><td><span class="badge ${entry.status==='success' ? 'badge-success' : 'badge-danger'}">${entry.status==='success' ? 'SUCESSO' : 'FALHOU'}</span></td><td>${entry.reason}</td><td>${entry.ip || '—'}</td></tr>`).join('') : '<tr><td colspan="5"><div class="empty-state">Nenhuma tentativa registrada ainda.</div></td></tr>';
+}
+document.getElementById('save-user').addEventListener('click',saveUser); document.getElementById('cancel-edit').addEventListener('click',resetForm); document.getElementById('users-prev').addEventListener('click',()=>{ currentPage=Math.max(1,currentPage-1); renderUsers(); }); document.getElementById('users-next').addEventListener('click',()=>{ currentPage+=1; renderUsers(); }); document.getElementById('toggle-log').addEventListener('click',()=>{ const wrap=document.getElementById('login-log-wrap'); if(wrap.classList.contains('hidden')){ loadLoginLog(); document.getElementById('toggle-log').textContent='Ocultar log'; } else { wrap.classList.add('hidden'); document.getElementById('toggle-log').textContent='Ver log'; } }); window.addEventListener('global-search-changed',()=>{ currentPage=1; renderUsers(); }); loadBase().then(loadUsers);
+</script>
+{% endblock %}

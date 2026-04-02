@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  {% load static %}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Buteco TI - Login</title>
+  <style>
+    @import url("{% static 'web/app.css' %}");
+    body { background:linear-gradient(160deg,#ecfeff 0%, #f8fafc 35%, #ecfccb 100%); margin:0; }
+    .wrap { min-height:100vh; display:grid; place-items:center; }
+    .card { background:#fff; width:min(440px,92vw); padding:28px; border-radius:14px; box-shadow:0 16px 36px rgba(15,23,42,.12); border:1px solid #bae6fd; }
+    h1 { margin:0 0 6px; color:#0f766e; font-size:30px; letter-spacing:.3px; }
+    p { margin:0 0 16px; color:#475569; font-size:14px; }
+    input { width:94%; padding:12px; margin:8px 0; border:1px solid #d7dbe6; border-radius:10px; }
+    button { width:100%; padding:12px; border:0; border-radius:10px; background:#0f766e; color:#fff; font-weight:700; cursor:pointer; }
+    .error { color:#b91c1c; margin:8px 0; font-size:14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <form class="card" method="post">
+      {% csrf_token %}
+      <h1>BUTECO TI</h1>
+      <p>Sistema de pedidos em Django</p>
+      {% if error %}<div class="error">{{ error }}</div>{% endif %}
+      <input name="usuario" placeholder="Usuário" required>
+      <input name="senha" type="password" placeholder="Senha" required>
+      <button type="submit">Entrar</button>
+    </form>
+  </div>
+</body>
+</html>
